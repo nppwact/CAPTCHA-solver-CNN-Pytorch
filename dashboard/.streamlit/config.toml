@@ -1,0 +1,12 @@
+[theme]
+base = "dark"
+primaryColor = "#33ff66"
+backgroundColor = "#0a0f0a"
+secondaryBackgroundColor = "#101a10"
+textColor = "#b8f5c0"
+font = "monospace"
+codeFont = "monospace"
+baseRadius = "none"
+
+[client]
+toolbarMode = "minimal"
