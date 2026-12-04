@@ -39,7 +39,6 @@ SHOWDOWN_FILE = HERE / "results" / "showdown_20.json"
 CLAUDE_MODEL = "claude-opus-5-5"
 N_SHOWDOWN = 20
 SHOWDOWN_SEED = 6147
-OPENER_PORT = 8502          # tiny local helper: clicking an image opens the real file
 W = 96                      # width of text-art rules
 SPIN = "|/-\\"
 
@@ -126,8 +125,9 @@ def mark(guess, truth):
 # ───────────────────────── click an image -> open the real file ─────────────────────────
 @st.cache_resource
 def start_file_opener():
-    """Local-only helper on 127.0.0.1:8502. A link to /open?f=XXXXX.jpg opens that file
-    from Data/ in the default Windows image viewer, then answers 204 so the page stays put."""
+    """Local-only helper on 127.0.0.1 (a free port picked by Windows). A link to /open?f=XXXXX.jpg
+    opens that file from Data/ in the default image viewer, then answers 204 so the page stays put.
+    Returns the port number."""
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             name = parse_qs(urlparse(self.path).query).get("f", [""])[0]
@@ -140,12 +140,9 @@ def start_file_opener():
         def log_message(self, *args):
             pass
 
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", OPENER_PORT), Handler)
-    except OSError:  # already running from another app instance
-        return None
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # port 0 = any free port
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
+    return server.server_address[1]
 
 
 def data_uri(path):
@@ -175,8 +172,8 @@ def big_image(f):
 
 # ───────────────────────── model (pulled from the notebook) ─────────────────────────
 @st.cache_resource
-def load_model():
-    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+def load_model(saved_at):  # saved_at = file time, so a fresh export is picked up on refresh
+    nb =json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     cnn_src = next(
         "".join(c["source"]) for c in nb["cells"]
         if c["cell_type"] == "code" and "class CNN" in "".join(c["source"])
@@ -189,6 +186,49 @@ def load_model():
     net.load_state_dict(ckpt["model"])
     net.eval()
     return net, ckpt, cnn_src
+
+
+@st.cache_data
+def _notebook_cells(mtime):  # re-read whenever the notebook file is saved
+    return json.loads(NOTEBOOK.read_text(encoding="utf-8"))["cells"]
+
+
+def notebook_cells():
+    return _notebook_cells(NOTEBOOK.stat().st_mtime)
+
+
+def notebook_n_epochs():
+    for c in notebook_cells():
+        m = re.search(r"^n_epochs\s*=\s*(\d+)", "".join(c["source"]), re.M)
+        if c["cell_type"] == "code" and m:
+            return int(m.group(1))
+    return None
+
+
+def notebook_training_printout():
+    """The epoch-by-epoch printout saved in the notebook's training cell."""
+    for c in notebook_cells():
+        if c["cell_type"] == "code" and "for epoch in range" in "".join(c["source"]):
+            text = "".join("".join(o.get("text", "")) for o in c.get("outputs", []))
+            return re.sub(r"\x1b\[[0-9;]*m", "", text).strip() or None
+    return None
+
+
+def rebuilt_printout(ck):
+    """Same layout as the notebook's printout, from the per-epoch numbers saved with the model."""
+    sets = [("Train", "train", len(ck["train_files"])), ("Val", "val", len(ck["val_files"])),
+            ("Test", "test", len(ck["test_files"]))]
+    bar_ = "⫘" * 12
+    lines = []
+    for i in range(len(ck["test_accs"])):
+        lines.append(f"{bar_}Epoch {i + 1}{bar_}")
+        for name, key, n in sets:
+            acc, total = ck[f"{key}_accs"][i], n * 5
+            loss = f"loss {ck[f'{key}_losses'][i]:.4f} | " if f"{key}_losses" in ck else ""
+            lines.append(f"{name:5}: {loss}chars {round(acc * total / 100)}/{total} right ({acc:.1f}%)")
+    lines.append("")
+    lines.append(f"after the last epoch, whole captchas right on test: {ck['test_captcha_acc']:.1f}%")
+    return "\n".join(lines)
 
 
 def cnn_predict(net, chars, path):
@@ -312,8 +352,8 @@ if not CKPT.exists():
     ]))
     st.stop()
 
-start_file_opener()
-net, ckpt, cnn_src = load_model()
+OPENER_PORT = start_file_opener()
+net, ckpt, cnn_src = load_model(CKPT.stat().st_mtime)
 CHARS = ckpt["unique_chars"]
 train_files, val_files, test_files = ckpt["train_files"], ckpt["val_files"], ckpt["test_files"]
 
@@ -356,12 +396,13 @@ def page_dashboard():
         f"alphabet ................ {len(CHARS)} symbols (missing: {', '.join(missing)})",
         f"epochs .................. {epochs}",
     ])
-    acc_lines = []
+    acc_lines = ["epoch   train                  val                    test"]
     for i, (tr, va, te) in enumerate(zip(ckpt["train_accs"], ckpt["val_accs"], ckpt["test_accs"]), 1):
-        acc_lines += [f"epoch {i}  train {bar(tr, 100, 25)} {tr:5.1f}%",
-                      f"         val   {bar(va, 100, 25)} {va:5.1f}%",
-                      f"         test  {bar(te, 100, 25)} {te:5.1f}%"]
-    acc_lines += ["", f"whole-captcha test accuracy (all 5 right): {ckpt['test_captcha_acc']:.1f}%"]
+        acc_lines.append(f" {i:>3}   {bar(tr, 100, 14)} {tr:5.1f}%  {bar(va, 100, 14)} {va:5.1f}%  "
+                         f"{bar(te, 100, 14)} {te:5.1f}%")
+    acc_lines += ["", f"whole-captcha test accuracy (all 5 right): {ckpt['test_captcha_acc']:.1f}%",
+                  f"model file saved ......................... "
+                  f"{datetime.fromtimestamp(CKPT.stat().st_mtime):%Y-%m-%d %H:%M}"]
     accs = box("CHARACTER ACCURACY PER EPOCH", acc_lines)
 
     freq = Counter(c for f in train_files for c in label(f))
@@ -371,6 +412,14 @@ def page_dashboard():
     freq_lines += [f"{c}  {bar(n, top, 30)} {n:,}" for c, n in freq.most_common()[-5:]]
     freqs = box("MOST / LEAST COMMON CHARACTERS IN TRAINING LABELS", freq_lines)
 
+    nb_epochs = notebook_n_epochs()
+    if nb_epochs and nb_epochs > epochs:
+        ta(box("!! MODEL IS OUT OF DATE", [
+            f"your notebook says n_epochs = {nb_epochs}, but the dashboard's model was trained for {epochs}.",
+            "after training finishes in the notebook, run:",
+            "  python dashboard/export_model.py",
+            "then refresh this page.",
+        ]))
     ta("\n\n".join([banner, stats, accs, freqs]))
 
     heading("SAMPLE OF THE TRAINING IMAGES  ·  click one to open the file")
@@ -392,10 +441,15 @@ def page_dashboard():
 
     heading("CNN ARCHITECTURE  ·  read live from captcha_solver_main.ipynb")
     ta(cnn_src)
-    log = HERE / "training_log.txt"
-    if log.exists():
-        heading("TRAINING PRINTOUT")
-        ta(log.read_text(encoding="utf-8"))
+    printout = notebook_training_printout()
+    saved_epochs = len(re.findall(r"Epoch \d+", printout or ""))
+    if printout and saved_epochs == epochs:
+        heading("TRAINING PRINTOUT  ·  read live from captcha_solver_main.ipynb")
+        ta(printout)
+    else:
+        # the notebook file on disk is behind the model (not saved since training): rebuild from the export
+        heading(f"TRAINING PRINTOUT  ·  {epochs} epochs, from the exported model")
+        ta(rebuilt_printout(ckpt))
 
 
 # ───────────────────────── page 2: 20-sample showdown ─────────────────────────

@@ -11,10 +11,12 @@
 
 Compares the CNN with Claude on 20 test images and has a race game.
 
-1. Save the trained model. This runs the notebook unchanged:
+1. Save the trained model. After the notebook has finished training (keep it open), run:
    `python dashboard/export_model.py`
+   It copies the model out of the running notebook, so nothing is retrained. To run the whole notebook again from scratch instead, add `--retrain`.
+   Save the notebook too (Ctrl+S): the dashboard reads its training printout from the file.
 2. Add your Claude API key in `dashboard/.streamlit/secrets.toml` (this file is git-ignored):
    `ANTHROPIC_API_KEY = "your-key"`
-3. Start it from the `dashboard` folder: `streamlit run app.py`
+3. Start it by double-clicking `run.bat`, or from the `dashboard` folder run `streamlit run app.py`
 
 Needs `torch`, `torchvision`, `numpy`, `pillow`, `matplotlib`, `nbclient` and `nbformat`. The dashboard also needs `streamlit` and `anthropic`.
